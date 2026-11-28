@@ -291,3 +291,22 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual(job.quality(), 7)
         self.assertEqual([call.args[0] for call in run.call_args_list],
                          ["uv_install", "uv_sync", "ruff", "host"])
+
+    def test_only_the_compose_supervisor_receives_the_job_project_registry(self):
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "123",
+                       "LAB_CI_REGISTRY": "unrelated-registry"}
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(ci, "RUNS", self.runs),
+            patch.object(ci, "ROOT", self.runs.parent),
+            patch.object(ci.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run,
+        ):
+            job = ci.Job("failures")
+            job.init()
+            self.assertEqual(job.quality(), 0)
+            self.assertEqual(job.compose("all"), 0)
+        earlier, supervisor = run.call_args_list[:-1], run.call_args_list[-1]
+        self.assertEqual(len(earlier), 6)
+        self.assertTrue(all("LAB_CI_REGISTRY" not in call.kwargs["env"] for call in earlier))
+        self.assertEqual(supervisor.args[0][1:], ("scripts/run_failures.py", "--scenario", "all"))
+        self.assertEqual(supervisor.kwargs["env"]["LAB_CI_REGISTRY"], str(job.registry))

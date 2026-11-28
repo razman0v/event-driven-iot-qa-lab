@@ -54,12 +54,15 @@ class Job:
     def state(self):
         return read_json(self.state_path)
 
-    def run(self, name, *command):
+    def run(self, name, *command, register_projects=False):
         print(f"{name}: start", flush=True)
+        environment = os.environ.copy()
+        environment.pop("LAB_CI_REGISTRY", None)
+        if register_projects:
+            environment["LAB_CI_REGISTRY"] = str(self.registry)
         try:
             with (self.directory / f"{name}.log").open("ab") as output:
-                result = subprocess.run(command, cwd=ROOT,
-                                        env={**os.environ, "LAB_CI_REGISTRY": str(self.registry)},
+                result = subprocess.run(command, cwd=ROOT, env=environment,
                                         stdout=output, stderr=subprocess.STDOUT, check=False)
             code = result.returncode
         except OSError:
@@ -98,8 +101,9 @@ class Job:
             output.write("POSTGRES_USER=lab\nPOSTGRES_DB=lab\n")
             output.write(f"POSTGRES_PASSWORD={secrets.token_hex(32)}\n")
         if self.kind == "regression":
-            return self.run("regression", sys.executable, "scripts/run_lab.py")
-        code = self.run("failures", sys.executable, "scripts/run_failures.py", "--scenario", scenario)
+            return self.run("regression", sys.executable, "scripts/run_lab.py", register_projects=True)
+        code = self.run("failures", sys.executable, "scripts/run_failures.py", "--scenario", scenario,
+                        register_projects=True)
         if code:
             self.print_failure_progress()
         return code
