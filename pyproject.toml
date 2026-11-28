@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "event-driven-iot-qa-lab"
+version = "0.1.0"
+description = "Local JetStream, PostgreSQL and HTTP integration lab"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "asyncpg==0.30.0",
+  "fastapi==0.115.12",
+  "nats-py==2.11.0",
+  "pydantic==2.11.4",
+  "uvicorn==0.34.2",
+]
+
+[dependency-groups]
+dev = ["httpx==0.28.1", "pytest==8.3.5", "pytest-asyncio==0.26.0", "ruff==0.11.10"]
+
+[project.scripts]
+lab = "iot_lab.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/iot_lab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends"]

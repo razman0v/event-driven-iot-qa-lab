@@ -1,0 +1,85 @@
+x-app: &app
+  image: iot-lab:${LAB_IMAGE_TAG:-${RUN_ID:?Use scripts/run_lab.py}}
+  build: .
+  environment: &environment
+    POSTGRES_USER: ${POSTGRES_USER:?Set .env}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set .env}
+    POSTGRES_DB: ${POSTGRES_DB:?Set .env}
+    PGHOST: postgres
+    NATS_URL: nats://nats:4222
+    RUN_ID: ${RUN_ID:?Use scripts/run_lab.py}
+    MANIFEST: /run/lab/manifest.json
+    API_URL: http://api:8000
+  volumes:
+    - ${RUN_DIR:?Use scripts/run_lab.py}:/run/lab
+  init: true
+
+services:
+  postgres:
+    image: postgres:17.5-bookworm
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 1s
+      timeout: 2s
+      retries: 50
+  nats:
+    image: nats:2.11.4-alpine
+    command: [-js, -sd, /data/jetstream, -m, "8222"]
+    volumes:
+      - jetstream_data:/data/jetstream
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 1s
+      timeout: 2s
+      retries: 50
+  init:
+    <<: *app
+    command: [lab, init]
+    depends_on:
+      postgres: {condition: service_healthy}
+      nats: {condition: service_healthy}
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      init: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 50
+  consumer:
+    <<: *app
+    environment:
+      <<: *environment
+      LAB_FAILURE_MODE: ${LAB_FAILURE_MODE:-0}
+    command: [python, -m, iot_lab.consumer]
+    stop_grace_period: 15s
+    depends_on:
+      init: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -m, iot_lab.consumer_status]
+      interval: 1s
+      timeout: 2s
+      retries: 50
+  tests:
+    <<: *app
+    profiles: [test]
+    command: [pytest, -v, "--color=${LAB_PYTEST_COLOR:-no}", --durations=10, --no-showlocals]
+    environment:
+      <<: *environment
+      PY_COLORS: "${LAB_PYTEST_COLOR_ENABLED:-0}"
+    depends_on:
+      api: {condition: service_healthy}
+      consumer: {condition: service_healthy}
+
+volumes:
+  postgres_data:
+  jetstream_data:
