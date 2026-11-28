@@ -19,6 +19,7 @@ from report_projection import (
     read_json,
     run_id,
     source_directory,
+    suite_entries,
 )
 from report_run import RUNS, export
 from run_lab import save
@@ -98,7 +99,24 @@ class Job:
             output.write(f"POSTGRES_PASSWORD={secrets.token_hex(32)}\n")
         if self.kind == "regression":
             return self.run("regression", sys.executable, "scripts/run_lab.py")
-        return self.run("failures", sys.executable, "scripts/run_failures.py", "--scenario", scenario)
+        code = self.run("failures", sys.executable, "scripts/run_failures.py", "--scenario", scenario)
+        if code:
+            self.print_failure_progress()
+        return code
+
+    def print_failure_progress(self):
+        # Keep private logs and exception text out of the job output.
+        try:
+            identity, *_ = self.project_ids()
+            directory = source_directory(RUNS, RUNS / identity)
+            suite = read_json(directory / "suite-report.json")
+            for name, _, row in suite_entries(suite):
+                print(f"scenario {name}: exit={exit_code(row.get('exit_code'))}; "
+                      f"control={exit_code(row.get('control_exit_code'))}", flush=True)
+            print(f"failure suite: exit={exit_code(suite.get('exit_code'))}; "
+                  f"control_cleanup={exit_code(suite.get('control_cleanup_exit_code'))}", flush=True)
+        except (ValueError, OSError):
+            print("failure suite: progress unavailable", flush=True)
 
     def project_ids(self):
         identities = self.registry.read_text(encoding="ascii").splitlines()
@@ -166,6 +184,8 @@ class Job:
         state["artifact_seal"] = hashlib.sha256((path / SAFETY).read_bytes()).hexdigest()
         save(self.state_path, state)
         summary = read_json(path / "summary.json")
+        if reason := summary.get("source_rejection"):
+            print(f"report source rejected: {reason}")
         print(f"report: {summary['html']['status']}; result counts={summary['counts']}; exit={code}")
         return code
 

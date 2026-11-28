@@ -179,6 +179,9 @@ class Case:
         self.observe("processes_unchanged", after)
 
     def prepare(self):
+        if self.scenario in ("before-commit", "after-commit", "shutdown"):
+            # The host must be able to write release markers on Linux bind mounts.
+            (self.stand.directory / "failpoints").mkdir(exist_ok=True)
         self.command("up", "-d", "--wait", "--wait-timeout", "60", "api", "consumer",
                      timeout=60, log="preparation.log")
         self.probe("prepare")

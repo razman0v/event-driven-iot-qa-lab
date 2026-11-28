@@ -106,10 +106,18 @@ class RecoveryTests(unittest.TestCase):
 
     def test_release_covers_marker_creation_race(self):
         directory = self.directory / "failpoints"
-        directory.mkdir()
+        case = failures.Case(self.stand, "before-commit")
+
+        def compose(*_args, **_options):
+            self.assertTrue(directory.is_dir())
+
+        with (
+            patch.object(case, "command", side_effect=compose),
+            patch.object(case, "probe"),
+        ):
+            case.prepare()
         config = {"point": "before_commit", "event_id": "b" * 32, "run_id": "a" * 32}
         (directory / "selected.json").write_text(json.dumps(config))
-        case = failures.Case(self.stand, "before-commit")
         case.release()
         self.assertTrue((directory / f"before_commit-{'b' * 32}.release").exists())
 

@@ -331,8 +331,9 @@ def export(runs, source, populate, *, cli=None, export_name=None):
     report = Report(destination, source)
     try:
         populate(report)
-    except (ReportError, OSError):
+    except (ReportError, OSError) as exc:
         report.summary["report_error"] = "source_rejected"
+        report.summary["source_rejection"] = str(exc) if type(exc) is ReportError else "source_unreadable"
         report.exit_code = 1
     report.summary["counts"] = dict(sorted(report.counts.items()))
     report.summary["result_exit_code"] = report.exit_code
