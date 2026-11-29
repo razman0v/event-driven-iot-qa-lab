@@ -28,6 +28,7 @@ LOGS = [
 CLEANUP = (("run", "--rm", "--no-deps", "tests", "lab", "cleanup"),
            {"timeout": 30, "log": "cleanup.log"})
 DOWN = (("down", "--timeout", "15"), {"timeout": 40})
+BUILD = (("--profile", "test", "build", "api", "tests"), {"timeout": 600, "log": "build.log"})
 SECRET = "synthetic-secret-must-not-be-printed"
 
 
@@ -98,6 +99,12 @@ class SupervisorTests(unittest.TestCase):
                  if path.parent != self.directory]
         self.assertEqual(len(paths), 1)
         return json.loads(paths[0].read_text())
+
+    def test_selects_test_image_repository_from_manifest(self):
+        stand = run_lab.create_stand()
+        self.assertIs(self.latest_manifest()["separate_test_image"], True)
+        self.assertEqual(stand.env["LAB_TEST_IMAGE_REPOSITORY"], "iot-lab-qa")
+        self.assertEqual(self.stand.env["LAB_TEST_IMAGE_REPOSITORY"], "iot-lab")
 
     def test_log_report_write_failure_allows_ordered_cleanup(self):
         def save(path, data):
@@ -175,6 +182,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(manifest["cleanup_exit_code"], 0)
         self.assertEqual(manifest["diagnostic_exit_code"], 1)
         self.assertIsNone(manifest["cleanup_error"])
+        self.assertEqual(self.calls[0], BUILD)
         self.assertEqual(self.calls[-7:], [*STOPS, *LOGS, CLEANUP, DOWN])
         self.assert_safe_error("log_report_write_failed", "OSError")
 
@@ -211,7 +219,7 @@ class SupervisorTests(unittest.TestCase):
 
         def compose(_stand, arguments, _options):
             nonlocal failed
-            if arguments == ("build",):
+            if arguments == BUILD[0]:
                 failed = True
                 raise subprocess.TimeoutExpired(SECRET, 600)
             if arguments == CLEANUP[0]:

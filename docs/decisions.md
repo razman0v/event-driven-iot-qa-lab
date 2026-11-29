@@ -1,9 +1,13 @@
 # Engineering decisions
 
-- **Keep the environment reproducible.** Compose uses one application image
-  and pinned PostgreSQL and NATS versions. uv installs from the checked-in lock
-  file. Host orchestration uses Python's standard library. CI pins its actions
-  and checks the Docker client, daemon, and Compose before starting a stand.
+- **Keep the environment reproducible.** Compose uses the application image
+  (`iot-lab`) for init, API, and consumer, and the QA image (`iot-lab-qa`) for
+  tests, diagnostics, and cleanup. Both images use the same source and checked-in
+  lock file. The QA image adds the tests, including the recovery probe at
+  `/app/tests/failures/failure_probe.py`, and development dependencies.
+  PostgreSQL and NATS versions are pinned. Host orchestration uses Python's standard
+  library. CI pins its actions and checks the Docker client, daemon, and Compose
+  before starting a stand.
 - **Isolate each run.** The project name, broker resources, volumes, identities,
   and credentials are assigned per run. Docker orchestration stays on the
   host. The test container accesses services through the project network.

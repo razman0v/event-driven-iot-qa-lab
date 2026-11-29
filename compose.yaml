@@ -1,6 +1,8 @@
 x-app: &app
   image: iot-lab:${LAB_IMAGE_TAG:-${RUN_ID:?Use scripts/run_lab.py}}
-  build: .
+  build:
+    context: .
+    target: runtime
   environment: &environment
     POSTGRES_USER: ${POSTGRES_USER:?Set .env}
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set .env}
@@ -71,6 +73,10 @@ services:
       retries: 50
   tests:
     <<: *app
+    image: ${LAB_TEST_IMAGE_REPOSITORY:-iot-lab-qa}:${LAB_IMAGE_TAG:-${RUN_ID:?Use scripts/run_lab.py}}
+    build:
+      context: .
+      target: qa
     profiles: [test]
     command: [pytest, -v, "--color=${LAB_PYTEST_COLOR:-no}", --durations=10, --no-showlocals]
     environment:

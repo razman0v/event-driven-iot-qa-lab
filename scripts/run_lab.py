@@ -21,6 +21,13 @@ from failure_context import build_failure_context
 from runner_output import announce, relay_log, stage, use_color
 
 ROOT = Path(__file__).resolve().parents[1]
+FAILURE_PROBE_COMMAND = (
+    "run", "--rm", "--no-deps", "tests", "python", "-c",
+    "import os, sys\n"
+    "probe = '/app/tests/failures/failure_probe.py'\n"
+    "entrypoint = [probe] if os.path.isfile(probe) else ['-m', 'iot_lab.failure_probe']\n"
+    "os.execv(sys.executable, [sys.executable, *entrypoint, *sys.argv[1:]])",
+)
 
 
 def save(path, data):
@@ -42,9 +49,11 @@ class Stand:
         self.failure_mode = bool(data.get("failure_mode"))
         self.diagnostic_exit_code = 0
         self.log_check_exit_code = 0
+        test_image_repository = "iot-lab-qa" if data.get("separate_test_image") is True else "iot-lab"
         self.env = {**os.environ, "RUN_ID": data["run_id"], "RUN_DIR": str(self.directory),
                     "API_PORT": str(data["api_port"]),
                     "LAB_IMAGE_TAG": data.get("image_tag", data["run_id"]),
+                    "LAB_TEST_IMAGE_REPOSITORY": test_image_repository,
                     "LAB_FAILURE_MODE": "1" if data.get("failure_mode") else "0",
                     "LAB_PYTEST_COLOR": "yes" if use_color() else "no",
                     "LAB_PYTEST_COLOR_ENABLED": "1" if use_color() else "0"}
@@ -103,6 +112,10 @@ class Stand:
         announce(f"command exit={result.returncode} | duration={monotonic() - started:.2f}s | "
                  f"log={path.name}", "INFO" if result.returncode == 0 else "ERROR")
         return result.returncode
+
+    def build_images(self):
+        return self.compose("--profile", "test", "build", "api", "tests",
+                            timeout=600, log="build.log")
 
     def diagnose(self):
         announce("Сохранение диагностики стенда")
@@ -267,8 +280,7 @@ class Stand:
                             timeout=30, log="cleanup.log") != 0:
                 return self.cleanup_failed("resource_cleanup_failed")
             if self.failure_mode:
-                if self.compose("run", "--rm", "--no-deps", "tests", "python", "-m",
-                                "iot_lab.failure_probe", "verify-clean", "--output", "cleanup-check.json",
+                if self.compose(*FAILURE_PROBE_COMMAND, "verify-clean", "--output", "cleanup-check.json",
                                 timeout=20, log="cleanup.log") != 0:
                     return self.cleanup_failed("resource_cleanup_verification_failed")
             # Retain volumes for recovery/audit. Explicit down --volumes is documented separately.
@@ -304,6 +316,7 @@ def create_stand(api_port=0, **extra):
                          "password": secrets.token_urlsafe(24)})
     save(directory / "manifest.json", {
         "format_version": 1, "run_id": run_id, "project_name": f"iotlab{run_id}",
+        "separate_test_image": True,
         "api_port": api_port, "stream": f"LAB_{run_id}", "durable": f"INGEST_{run_id}",
         "subject": f"lab.{run_id}.measurements.v1", "owner_token": uuid4().hex,
         "event_ids": [], "station_ids": [], "sensor_ids": [], "identities": identities,
@@ -366,8 +379,8 @@ def main():
     code, phase, prepared = 1, "build", False
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        with stage("Сборка образов приложения"):
-            if stand.compose("build", timeout=600, log="build.log") != 0:
+        with stage("Сборка образов приложения и QA"):
+            if stand.build_images() != 0:
                 raise RuntimeError("build_failed")
         # Image acquisition/build is outside preparation's 60-second runtime deadline.
         phase = "pull"

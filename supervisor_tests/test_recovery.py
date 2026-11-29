@@ -42,6 +42,21 @@ class RecoveryTests(unittest.TestCase):
     def data(self):
         return json.loads(self.stand.path.read_text())
 
+    def test_probe_command_selects_entrypoint_and_forwards_arguments(self):
+        launcher = run_lab.FAILURE_PROBE_COMMAND[-1]
+        probe_path = "/app/tests/failures/failure_probe.py"
+        arguments = ["publish", "--output", "probe.json", "--count", "2"]
+        for file_exists, entrypoint in ((True, [probe_path]), (False, ["-m", "iot_lab.failure_probe"])):
+            with (
+                self.subTest(file_exists=file_exists),
+                patch.object(sys, "argv", ["-c", *arguments]),
+                patch("os.path.isfile", return_value=file_exists) as isfile,
+                patch("os.execv") as execv,
+            ):
+                exec(launcher, {})
+                isfile.assert_called_once_with(probe_path)
+                execv.assert_called_once_with(sys.executable, [sys.executable, *entrypoint, *arguments])
+
     def test_cleanup_failure_history_survives_two_recoveries(self):
         fail = True
         calls = []
@@ -197,6 +212,8 @@ class RecoveryTests(unittest.TestCase):
                 preparation_error = RuntimeError("prepare_failed") if preparation_fails else None
                 with (
                     patch.object(failures, "create_stand", side_effect=[self.stand, stand]),
+                    patch.object(run_lab.Stand, "build_images", autospec=True,
+                                 return_value=0) as build_images,
                     patch.object(failures.Case, "command"),
                     patch.object(failures.Case, "prepare", side_effect=preparation_error),
                     patch.object(failures.Case, "probe"),
@@ -208,6 +225,7 @@ class RecoveryTests(unittest.TestCase):
                     patch.object(sys, "argv", ["run_failures.py", "--scenario", "backlog"]),
                 ):
                     result = failures.main()
+                build_images.assert_called_once_with(self.stand)
                 saved = json.loads((self.directory / "scenario-report.json").read_text())
                 suite = json.loads((self.directory / "suite-report.json").read_text())
                 expected = int(bool(cleanup_code or preparation_fails))

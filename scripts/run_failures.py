@@ -11,7 +11,7 @@ from time import monotonic, sleep
 import runner_output
 from consumer_logs import read_consumer_records
 from report_ids import ASSERTION_NODE, SCENARIOS
-from run_lab import ROOT, Stand, create_stand, interrupted, recover, save
+from run_lab import FAILURE_PROBE_COMMAND, ROOT, Stand, create_stand, interrupted, recover, save
 from runner_output import announce
 
 
@@ -55,8 +55,7 @@ class Case:
 
     def probe(self, action, *arguments, timeout=20):
         path = self.artifact(action)
-        self.command("run", "--rm", "--no-deps", "tests", "python", "-m",
-                     "iot_lab.failure_probe", action, "--output", path.name,
+        self.command(*FAILURE_PROBE_COMMAND, action, "--output", path.name,
                      "--timeout", str(timeout), *arguments, timeout=timeout + 5,
                      log="probes.log")
         report = json.loads(path.read_text())
@@ -189,91 +188,107 @@ class Case:
     def exercise(self):
         scenario = self.scenario
         if scenario == "backlog":
-            self.stop_consumer()
-            self.probe("publish", "--count", "10")
-            self.probe("snapshot", "--count", "10", "--absent")
-            self.probe("queued", "--count", "10")
-            self.start_consumer()
-            self.ready()
-            self.probe("wait", timeout=90)
+            self.exercise_backlog()
         elif scenario == "postgres":
-            before = {service: self.identity(service) for service in ("api", "consumer")}
-            # Prepare obtained a token; confirm it was valid before stopping the database.
-            self.probe("publish")
-            self.probe("wait")
-            self.command("stop", "-t", "5", "postgres", timeout=10)
-            self.probe("publish", "--database-retries")
-            records = self.wait_codes("database_retry", 3)
-            sequence = self.data()["log_expectations"][-1]["stream_sequence"]
-            attempts = [row for row in records if row.get("stream_sequence") == sequence]
-            require([row["delay"] for row in attempts if row["code"] == "database_retry"][:3]
-                    == [1, 2, 5], "database_retry_policy_mismatch")
-            require(not any(row["code"] == "measurement_acknowledged" for row in attempts),
-                    "database_failure_acknowledged")
-            self.probe("postgres-down")
-            self.command("up", "-d", "--wait", "--wait-timeout", "60", "postgres", timeout=60)
-            self.probe("wait")
-            self.same_processes(before)
+            self.exercise_postgres()
         elif scenario == "nats":
-            self.probe("publish")
-            self.probe("wait", "--checkpoint")
-            self.stop_consumer()
-            self.probe("publish", "--count", "3")
-            self.probe("snapshot", "--count", "3", "--absent")
-            self.probe("queued", "--count", "3")
-            self.command("stop", "-t", "5", "nats", timeout=10)
-            self.start_consumer()  # no dependency start; exercises bounded initial connection
-            initial = {service: self.identity(service) for service in ("api", "consumer")}
-            self.probe("nats-down")
-            self.command("up", "-d", "--wait", "--wait-timeout", "60", "nats", timeout=60)
-            self.ready()
-            self.probe("wait", "--checkpoint", timeout=90)
-            self.same_processes(initial)
-            running = {service: self.identity(service) for service in ("api", "consumer")}
-            self.command("stop", "-t", "5", "nats", timeout=10)
-            self.wait_codes("nats_disconnected")
-            self.poll(lambda: self.stand.compose("exec", "-T", "consumer", "python", "-m",
-                                                 "iot_lab.consumer_status", timeout=5,
-                                                 log="heartbeat-check.log", live=False),
-                      lambda code: code == 1, timeout=5, code="stale_readiness")
-            self.observe("consumer_not_ready", True)
-            self.probe("nats-down")
-            self.command("up", "-d", "--wait", "--wait-timeout", "60", "nats", timeout=60)
-            self.ready()
-            self.wait_codes("nats_connected")
-            self.probe("wait")
-            self.same_processes(running)
-        elif scenario in ("before-commit", "after-commit"):
-            point = "before_commit" if scenario == "before-commit" else "after_commit_before_ack"
-            self.probe("publish", "--point", point)
-            self.barrier(point)
-            arguments = ("--absent",) if scenario == "before-commit" else ()
-            self.probe("snapshot", *arguments)
-            self.probe("queued", "--point", point)
-            self.barrier_active()
-            self.command("kill", "-s", "SIGKILL", "consumer", timeout=5)
-            self.start_consumer()
-            self.ready()
-            self.probe("wait", timeout=60)
+            self.exercise_nats()
+        elif scenario == "before-commit":
+            self.exercise_commit(point="before_commit")
+        elif scenario == "after-commit":
+            self.exercise_commit(point="after_commit_before_ack")
         elif scenario == "shutdown":
-            self.terminate()
-            self.start_consumer()
-            self.ready()
-            self.probe("publish", "--point", "before_commit")
-            self.barrier("before_commit")
-            self.barrier_active()
-            self.terminate()
-            self.wait_codes("shutdown_processing_timeout")
-            self.wait_codes("processing_cancelled")
-            self.probe("snapshot", "--absent")
-            self.start_consumer()
-            self.ready()
-            self.probe("wait", timeout=60)
+            self.exercise_shutdown()
         elif scenario == "assertion-failure":
             self.assertion_child()
         elif scenario == "cleanup-recovery":
             self.probe("publish")
             self.probe("wait")
+
+    def exercise_backlog(self):
+        self.stop_consumer()
+        self.probe("publish", "--count", "10")
+        self.probe("snapshot", "--count", "10", "--absent")
+        self.probe("queued", "--count", "10")
+        self.start_consumer()
+        self.ready()
+        self.probe("wait", timeout=90)
+
+    def exercise_postgres(self):
+        before = {service: self.identity(service) for service in ("api", "consumer")}
+        # Prepare obtained a token; confirm it was valid before stopping the database.
+        self.probe("publish")
+        self.probe("wait")
+        self.command("stop", "-t", "5", "postgres", timeout=10)
+        self.probe("publish", "--database-retries")
+        records = self.wait_codes("database_retry", 3)
+        sequence = self.data()["log_expectations"][-1]["stream_sequence"]
+        attempts = [row for row in records if row.get("stream_sequence") == sequence]
+        require([row["delay"] for row in attempts if row["code"] == "database_retry"][:3]
+                == [1, 2, 5], "database_retry_policy_mismatch")
+        require(not any(row["code"] == "measurement_acknowledged" for row in attempts),
+                "database_failure_acknowledged")
+        self.probe("postgres-down")
+        self.command("up", "-d", "--wait", "--wait-timeout", "60", "postgres", timeout=60)
+        self.probe("wait")
+        self.same_processes(before)
+
+    def exercise_nats(self):
+        self.probe("publish")
+        self.probe("wait", "--checkpoint")
+        self.stop_consumer()
+        self.probe("publish", "--count", "3")
+        self.probe("snapshot", "--count", "3", "--absent")
+        self.probe("queued", "--count", "3")
+        self.command("stop", "-t", "5", "nats", timeout=10)
+        self.start_consumer()  # no dependency start; exercises bounded initial connection
+        initial = {service: self.identity(service) for service in ("api", "consumer")}
+        self.probe("nats-down")
+        self.command("up", "-d", "--wait", "--wait-timeout", "60", "nats", timeout=60)
+        self.ready()
+        self.probe("wait", "--checkpoint", timeout=90)
+        self.same_processes(initial)
+        running = {service: self.identity(service) for service in ("api", "consumer")}
+        self.command("stop", "-t", "5", "nats", timeout=10)
+        self.wait_codes("nats_disconnected")
+        self.poll(lambda: self.stand.compose("exec", "-T", "consumer", "python", "-m",
+                                             "iot_lab.consumer_status", timeout=5,
+                                             log="heartbeat-check.log", live=False),
+                  lambda code: code == 1, timeout=5, code="stale_readiness")
+        self.observe("consumer_not_ready", True)
+        self.probe("nats-down")
+        self.command("up", "-d", "--wait", "--wait-timeout", "60", "nats", timeout=60)
+        self.ready()
+        self.wait_codes("nats_connected")
+        self.probe("wait")
+        self.same_processes(running)
+
+    def exercise_commit(self, *, point):
+        self.probe("publish", "--point", point)
+        self.barrier(point)
+        arguments = ("--absent",) if point == "before_commit" else ()
+        self.probe("snapshot", *arguments)
+        self.probe("queued", "--point", point)
+        self.barrier_active()
+        self.command("kill", "-s", "SIGKILL", "consumer", timeout=5)
+        self.start_consumer()
+        self.ready()
+        self.probe("wait", timeout=60)
+
+    def exercise_shutdown(self):
+        self.terminate()
+        self.start_consumer()
+        self.ready()
+        self.probe("publish", "--point", "before_commit")
+        self.barrier("before_commit")
+        self.barrier_active()
+        self.terminate()
+        self.wait_codes("shutdown_processing_timeout")
+        self.wait_codes("processing_cancelled")
+        self.probe("snapshot", "--absent")
+        self.start_consumer()
+        self.ready()
+        self.probe("wait", timeout=60)
 
     def assertion_child(self):
         path = self.stand.directory / "assertion-child.log"
@@ -430,7 +445,8 @@ def main():
     selected = SCENARIOS if args.scenario == "all" else (args.scenario,)
     control = create_stand(failure_mode=True, scenario="control")
     guard = Case(control, "control")
-    suite = {"scenarios": [], "control_run_id": guard.data()["run_id"], "exit_code": 1,
+    control_run_id = guard.report["run_id"]
+    suite = {"scenarios": [], "control_run_id": control_run_id, "exit_code": 1,
              "selected": list(selected)}
     code = 1
     control_prepared = False
@@ -438,7 +454,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         # Image acquisition is shared and outside every scenario's 240-second runtime budget.
-        guard.command("build", timeout=600, log="build.log")
+        require(control.build_images() == 0, "compose_failed:build")
         guard.command("pull", "postgres", "nats", timeout=600, log="build.log")
         guard.prepare()
         guard.probe("publish")
@@ -448,7 +464,7 @@ def main():
         control_prepared = True
         for scenario in selected:
             stand = create_stand(failure_mode=True, scenario=scenario,
-                                 image_tag=guard.data()["run_id"], control_run_id=guard.data()["run_id"])
+                                 image_tag=control_run_id, control_run_id=control_run_id)
             case = Case(stand, scenario)
             report = case.run()
             runner_output.RUNNER_LOG = control.directory / "runner.log"
